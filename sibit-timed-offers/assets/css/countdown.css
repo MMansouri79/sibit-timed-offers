@@ -1,0 +1,61 @@
+/* Sibit Timed Offers: structural defaults only. Elementor controls override these via higher-specificity selectors. */
+.sito-countdown[hidden] {
+	display: none !important;
+}
+
+.sito-countdown {
+	display: flex;
+	flex-wrap: nowrap;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+.sito-countdown *,
+.sito-countdown *::before,
+.sito-countdown *::after {
+	box-sizing: border-box;
+}
+
+.sito-countdown__box {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 2px;
+	min-width: 2.5em;
+	text-align: center;
+}
+
+.sito-countdown__box--label-above {
+	flex-direction: column-reverse;
+}
+
+.sito-countdown__box--label-beside {
+	flex-direction: row;
+	align-items: baseline;
+	gap: 6px;
+	text-align: start;
+}
+
+.sito-countdown__number {
+	display: block;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.1;
+}
+
+.sito-countdown__label {
+	display: block;
+	line-height: 1.2;
+}
+
+.sito-countdown__sep {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	align-self: center;
+	flex: 0 0 auto;
+	line-height: 1;
+}

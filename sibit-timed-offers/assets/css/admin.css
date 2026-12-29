@@ -1,0 +1,46 @@
+/* Sibit Timed Offers: product General panel section */
+.sito-offer__details {
+	border-top: 1px solid #eee;
+	border-bottom: 1px solid #eee;
+	margin: 0;
+}
+
+.sito-offer__summary {
+	cursor: pointer;
+	padding: 10px 12px;
+	font-weight: 600;
+	user-select: none;
+}
+
+.sito-offer__details[open] .sito-offer__summary {
+	border-bottom: 1px solid #eee;
+}
+
+.sito-offer__body {
+	padding: 6px 12px 12px;
+}
+
+.sito-offer__field input[type="datetime-local"] {
+	width: 220px;
+	max-width: 100%;
+}
+
+.sito-offer__select {
+	min-width: 240px;
+	max-width: 100%;
+}
+
+.sito-offer .sito-offer__clear label {
+	display: inline-flex;
+	align-items: flex-start;
+	gap: 6px;
+	width: auto;
+	float: none;
+	margin: 0;
+	font-weight: 400;
+}
+
+.sito-offer__help {
+	display: block;
+	margin: 8px 0 0;
+}

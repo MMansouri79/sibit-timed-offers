@@ -36,6 +36,8 @@ class SITO_Admin {
 		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
 		if ( $screen && 'product' === $screen->post_type ) {
 			wp_enqueue_style( 'sito-admin', SITO_URL . 'assets/css/admin.css', array(), SITO_VERSION );
+			wp_enqueue_script( 'sito-jalali', SITO_URL . 'assets/js/sito-jalali.js', array(), SITO_VERSION, true );
+			wp_enqueue_script( 'sito-admin-picker', SITO_URL . 'assets/js/sito-admin-picker.js', array( 'sito-jalali' ), SITO_VERSION, true );
 		}
 	}
 
@@ -48,20 +50,50 @@ class SITO_Admin {
 		$start_ts   = (int) get_post_meta( $product_id, SITO_Offer::META_START, true );
 		$end_ts     = (int) get_post_meta( $product_id, SITO_Offer::META_END, true );
 		$category   = (int) get_post_meta( $product_id, SITO_Offer::META_CATEGORY, true );
-		$start      = $start_ts > 0 ? SITO_Offer::format_local( $start_ts ) : '';
-		$end        = $end_ts > 0 ? SITO_Offer::format_local( $end_ts ) : '';
+		$start      = $start_ts > 0 ? SITO_Offer::format_jalali_local( $start_ts, true ) : '';
+		$end        = $end_ts > 0 ? SITO_Offer::format_jalali_local( $end_ts, true ) : '';
+		$today      = SITO_Jalali::from_timestamp( (int) time() );
+		$today_attr = $today
+			? sprintf( ' data-today-jy="%d" data-today-jm="%d" data-today-jd="%d"', (int) $today['jy'], (int) $today['jm'], (int) $today['jd'] )
+			: '';
+		$timezone   = wp_timezone_string();
+		$offset     = ( new DateTimeImmutable( 'now', wp_timezone() ) )->format( 'P' );
 		?>
 		<div class="options_group sito-offer">
 			<details class="sito-offer__details">
 				<summary class="sito-offer__summary"><?php esc_html_e( 'Timed Offer Settings', 'sibit-timed-offers' ); ?></summary>
 				<div class="sito-offer__body">
-					<p class="form-field sito-offer__field">
+					<p class="form-field sito-offer__field sito-offer__field--datetime">
 						<label for="sito_offer_start"><?php esc_html_e( 'Offer start date and time', 'sibit-timed-offers' ); ?></label>
-						<input type="datetime-local" id="sito_offer_start" name="sito_offer_start" value="<?php echo esc_attr( $start ); ?>" />
+						<span class="sito-picker" data-sito-picker data-sito-picker-for="sito_offer_start"<?php echo $today_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
+							<span class="sito-picker__control">
+								<input type="text" id="sito_offer_start" name="sito_offer_start" class="sito-picker__input" data-sito-picker-input value="<?php echo esc_attr( $start ); ?>" placeholder="۱۴۰۵/۱۰/۱۰ ۱۰:۳۰" dir="rtl" autocomplete="off" inputmode="numeric" spellcheck="false" aria-describedby="sito-offer-timezone" />
+								<button type="button" class="button sito-picker__toggle" data-sito-picker-toggle aria-label="<?php esc_attr_e( 'Open calendar', 'sibit-timed-offers' ); ?>" title="<?php esc_attr_e( 'Open calendar', 'sibit-timed-offers' ); ?>"><span class="dashicons dashicons-calendar-alt" aria-hidden="true"></span></button>
+								<button type="button" class="button-link sito-picker__clear" data-sito-picker-clear><?php esc_html_e( 'Clear', 'sibit-timed-offers' ); ?></button>
+							</span>
+							<span class="sito-picker__popup" data-sito-picker-popup hidden dir="rtl"></span>
+						</span>
 					</p>
-					<p class="form-field sito-offer__field">
+					<p class="form-field sito-offer__field sito-offer__field--datetime">
 						<label for="sito_offer_end"><?php esc_html_e( 'Offer expiration date and time', 'sibit-timed-offers' ); ?></label>
-						<input type="datetime-local" id="sito_offer_end" name="sito_offer_end" value="<?php echo esc_attr( $end ); ?>" />
+						<span class="sito-picker" data-sito-picker data-sito-picker-for="sito_offer_end"<?php echo $today_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
+							<span class="sito-picker__control">
+								<input type="text" id="sito_offer_end" name="sito_offer_end" class="sito-picker__input" data-sito-picker-input value="<?php echo esc_attr( $end ); ?>" placeholder="۱۴۰۵/۱۰/۱۰ ۱۰:۳۰" dir="rtl" autocomplete="off" inputmode="numeric" spellcheck="false" aria-describedby="sito-offer-timezone" />
+								<button type="button" class="button sito-picker__toggle" data-sito-picker-toggle aria-label="<?php esc_attr_e( 'Open calendar', 'sibit-timed-offers' ); ?>" title="<?php esc_attr_e( 'Open calendar', 'sibit-timed-offers' ); ?>"><span class="dashicons dashicons-calendar-alt" aria-hidden="true"></span></button>
+								<button type="button" class="button-link sito-picker__clear" data-sito-picker-clear><?php esc_html_e( 'Clear', 'sibit-timed-offers' ); ?></button>
+							</span>
+							<span class="sito-picker__popup" data-sito-picker-popup hidden dir="rtl"></span>
+						</span>
+					</p>
+					<p class="description sito-offer__timezone" id="sito-offer-timezone">
+						<?php
+						printf(
+							/* translators: 1: site timezone name, 2: UTC offset */
+							esc_html__( 'Calendar: Jalali (Solar Hijri). Site timezone: %1$s (UTC%2$s). Dates are stored internally as Unix timestamps in the site timezone.', 'sibit-timed-offers' ),
+							esc_html( $timezone ),
+							esc_html( $offset )
+						);
+						?>
 					</p>
 					<p class="form-field sito-offer__field">
 						<label for="sito_offer_category"><?php esc_html_e( 'Offer product category', 'sibit-timed-offers' ); ?></label>
@@ -94,7 +126,7 @@ class SITO_Admin {
 						printf(
 							/* translators: %s: site timezone */
 							esc_html__( 'Dates use the site timezone (%s). The sale price is the existing WooCommerce Sale Price; no extra pricing fields are used. Leave all three fields empty or tick the clear box to remove the offer.', 'sibit-timed-offers' ),
-							esc_html( wp_timezone_string() )
+							esc_html( $timezone )
 						);
 						?>
 					</p>

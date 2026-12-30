@@ -39,6 +39,20 @@ class SITO_Lifecycle {
 	private static $just_expired = array();
 
 	/**
+	 * Raw pricing state captured before WooCommerce persists an admin save.
+	 *
+	 * @var array<int,array<string,mixed>>
+	 */
+	private static $pre_save_pricing = array();
+
+	/**
+	 * Variation IDs captured for each parent product before an admin save.
+	 *
+	 * @var array<int,int[]>
+	 */
+	private static $pre_save_children = array();
+
+	/**
 	 * Whether the installed WooCommerce version supports this plugin's scheduling model.
 	 *
 	 * WooCommerce 10.5.0 introduced per-product Action Scheduler sale events. Older
@@ -60,8 +74,12 @@ class SITO_Lifecycle {
 		add_action( 'woocommerce_update_product', array( __CLASS__, 'on_product_saved' ), 30, 2 );
 		add_action( 'woocommerce_update_product_variation', array( __CLASS__, 'on_variation_saved' ), 30, 2 );
 		add_action( 'init', array( __CLASS__, 'maybe_upgrade' ), 30 );
+		// Priority 1: capture the pre-save pricing state before WooCommerce persists it.
+		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'admin_capture_product_pricing' ), 1, 1 );
+		add_action( 'woocommerce_admin_process_variation_object', array( __CLASS__, 'admin_capture_variation_pricing' ), 1, 2 );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'admin_preserve_product_schedule' ), 10, 1 );
 		add_action( 'woocommerce_admin_process_variation_object', array( __CLASS__, 'admin_preserve_variation_schedule' ), 10, 2 );
+		add_action( 'woocommerce_process_product_meta', array( __CLASS__, 'clear_pre_save_pricing' ), 99, 1 );
 	}
 
 	/**
@@ -684,36 +702,53 @@ class SITO_Lifecycle {
 			);
 		} finally {
 			--self::$busy;
+			self::clear_pre_save_pricing( $product_id );
 		}
 	}
 
 	/**
-	 * Snapshot offer configuration, plugin ownership metadata, native sale schedules and
-	 * categories for a product (and its variations) before a modification.
+	 * Snapshot offer configuration, plugin ownership metadata, native sale schedules,
+	 * raw pricing state and categories for a product (and its variations) before a modification.
+	 *
+	 * When called through the WooCommerce admin save sequence, the pricing/native-schedule
+	 * baseline captured before WooCommerce persisted the product is used instead of the
+	 * already-overwritten post-save state.
 	 *
 	 * @param int $product_id Product ID.
-	 * @return array{offer:array|null,ids:int[],dates:array<int,array{0:int,1:int}>,meta:array<int,array<string,mixed>>,cats:int[]}
+	 * @return array{offer:array|null,ids:int[],dates:array<int,array{0:int,1:int}>,prices:array<int,array<string,mixed>>,meta:array<int,array<string,mixed>>,cats:int[]}
 	 */
 	private static function snapshot_state( $product_id ) {
-		$product_id = (int) $product_id;
-		$product    = wc_get_product( $product_id );
-		$ids        = array( $product_id );
+		$product_id   = (int) $product_id;
+		$product      = wc_get_product( $product_id );
+		$ids          = array( $product_id );
 		if ( $product && $product->is_type( 'variable' ) ) {
 			$ids = array_merge( $ids, array_map( 'intval', $product->get_children() ) );
 		}
-		$parent_keys = array( SITO_Offer::META_START, SITO_Offer::META_END, SITO_Offer::META_CATEGORY, self::META_ASSIGNED, self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
-		$child_keys  = array( self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
-		$snapshot    = array(
-			'offer' => SITO_Offer::get_raw( $product_id ),
-			'ids'   => $ids,
-			'dates' => array(),
-			'meta'  => array(),
-			'cats'  => $product ? array_map( 'intval', $product->get_category_ids() ) : array(),
+		$use_pre_save = isset( self::$pre_save_pricing[ $product_id ] );
+		$parent_keys  = array( SITO_Offer::META_START, SITO_Offer::META_END, SITO_Offer::META_CATEGORY, self::META_ASSIGNED, self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+		$child_keys   = array( self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+		$snapshot     = array(
+			'offer'  => SITO_Offer::get_raw( $product_id ),
+			'ids'    => $ids,
+			'dates'  => array(),
+			'prices' => array(),
+			'meta'   => array(),
+			'cats'   => $product ? array_map( 'intval', $product->get_category_ids() ) : array(),
 		);
 		foreach ( $ids as $id ) {
-			$item                     = $id === $product_id ? $product : wc_get_product( $id );
-			$snapshot['dates'][ $id ] = $item ? self::current_schedule( $item ) : array( 0, 0 );
-			$keys                     = $id === $product_id ? $parent_keys : $child_keys;
+			$item = $id === $product_id ? $product : wc_get_product( $id );
+			if ( $use_pre_save && isset( self::$pre_save_pricing[ $id ] ) ) {
+				$state                  = self::$pre_save_pricing[ $id ];
+				$snapshot['prices'][ $id ] = $state;
+				$snapshot['dates'][ $id ]  = array(
+					self::pricing_date_timestamp( $state, '_sale_price_dates_from' ),
+					self::pricing_date_timestamp( $state, '_sale_price_dates_to' ),
+				);
+			} else {
+				$snapshot['prices'][ $id ] = self::read_pricing_state( $id );
+				$snapshot['dates'][ $id ]  = $item ? self::current_schedule( $item ) : array( 0, 0 );
+			}
+			$keys = $id === $product_id ? $parent_keys : $child_keys;
 			foreach ( $keys as $key ) {
 				if ( metadata_exists( 'post', $id, $key ) ) {
 					$snapshot['meta'][ $id ][ $key ] = get_post_meta( $id, $key, true );
@@ -721,6 +756,53 @@ class SITO_Lifecycle {
 			}
 		}
 		return $snapshot;
+	}
+
+	/**
+	 * Read raw pricing meta for a product or variation before/after a save.
+	 *
+	 * @param int $id Product or variation ID.
+	 * @return array<string,mixed>
+	 */
+	private static function read_pricing_state( $id ) {
+		$id    = (int) $id;
+		$keys  = array( '_regular_price', '_sale_price', '_price', '_sale_price_dates_from', '_sale_price_dates_to' );
+		$state = array();
+		foreach ( $keys as $key ) {
+			$exists               = metadata_exists( 'post', $id, $key );
+			$state[ $key ]        = $exists ? get_post_meta( $id, $key, true ) : '';
+			$state[ $key . '__e' ] = $exists;
+		}
+		return $state;
+	}
+
+	/**
+	 * Extract a UTC timestamp from a captured raw date meta value.
+	 *
+	 * @param array  $state Pricing state.
+	 * @param string $key   Meta key.
+	 * @return int
+	 */
+	private static function pricing_date_timestamp( $state, $key ) {
+		if ( empty( $state[ $key . '__e' ] ) || ! isset( $state[ $key ] ) || '' === $state[ $key ] || null === $state[ $key ] ) {
+			return 0;
+		}
+		$value = $state[ $key ];
+		return is_numeric( $value ) ? max( 0, (int) $value ) : 0;
+	}
+
+	/**
+	 * Extract a captured raw price meta value as the string WooCommerce setters expect.
+	 *
+	 * @param array  $state Pricing state.
+	 * @param string $key   Meta key.
+	 * @return string
+	 */
+	private static function pricing_string_value( $state, $key ) {
+		if ( empty( $state[ $key . '__e' ] ) || ! isset( $state[ $key ] ) || null === $state[ $key ] ) {
+			return '';
+		}
+		return (string) $state[ $key ];
 	}
 
 	/**
@@ -740,17 +822,49 @@ class SITO_Lifecycle {
 		$product_id = (int) $product_id;
 		self::cancel( $product_id );
 
+		$restored_any = false;
 		foreach ( $snapshot['ids'] as $id ) {
 			$item = wc_get_product( $id );
 			if ( ! $item ) {
 				continue;
 			}
+			$changed = false;
 			$current = self::current_schedule( $item );
 			$target  = $snapshot['dates'][ $id ];
 			if ( $current[0] !== $target[0] || $current[1] !== $target[1] ) {
 				$item->set_date_on_sale_from( $target[0] ? SITO_Offer::wc_date( $target[0] ) : null );
 				$item->set_date_on_sale_to( $target[1] ? SITO_Offer::wc_date( $target[1] ) : null );
+				$changed = true;
+			}
+			if ( isset( $snapshot['prices'][ $id ] ) && is_array( $snapshot['prices'][ $id ] ) ) {
+				$pricing       = $snapshot['prices'][ $id ];
+				$target_regular = self::pricing_string_value( $pricing, '_regular_price' );
+				$target_sale    = self::pricing_string_value( $pricing, '_sale_price' );
+				if ( (string) $item->get_regular_price( 'edit' ) !== $target_regular ) {
+					$item->set_regular_price( $target_regular );
+					$changed = true;
+				}
+				if ( (string) $item->get_sale_price( 'edit' ) !== $target_sale ) {
+					$item->set_sale_price( $target_sale );
+					$changed = true;
+				}
+			}
+			if ( $changed ) {
 				$item->save();
+				$restored_any = true;
+			}
+		}
+		if ( $restored_any ) {
+			$product = wc_get_product( $product_id );
+			if ( $product && $product->is_type( 'variable' ) ) {
+				self::sync_variable( $product_id );
+			} else {
+				wc_delete_product_transients( $product_id );
+			}
+			foreach ( $snapshot['ids'] as $id ) {
+				if ( (int) $id !== $product_id ) {
+					wc_delete_product_transients( $id );
+				}
 			}
 		}
 
@@ -1285,6 +1399,68 @@ class SITO_Lifecycle {
 	}
 
 	/**
+	 * Capture the raw pricing state of a product (and its variations) before
+	 * WooCommerce persists an admin product save.
+	 *
+	 * @param WC_Product $product Product being saved.
+	 */
+	public static function admin_capture_product_pricing( $product ) {
+		if ( ! self::wc_supported() || ! $product instanceof WC_Product || $product->is_type( 'variation' ) ) {
+			return;
+		}
+		$product_id = (int) $product->get_id();
+		if ( $product_id <= 0 || ! self::admin_request_valid( $product_id ) ) {
+			return;
+		}
+		if ( ! isset( self::$pre_save_pricing[ $product_id ] ) ) {
+			self::$pre_save_pricing[ $product_id ] = self::read_pricing_state( $product_id );
+		}
+		if ( $product->is_type( 'variable' ) ) {
+			$children = array_map( 'intval', $product->get_children() );
+			self::$pre_save_children[ $product_id ] = $children;
+			foreach ( $children as $child_id ) {
+				if ( $child_id > 0 && ! isset( self::$pre_save_pricing[ $child_id ] ) ) {
+					self::$pre_save_pricing[ $child_id ] = self::read_pricing_state( $child_id );
+				}
+			}
+		}
+	}
+
+	/**
+	 * Capture the raw pricing state of a variation before WooCommerce persists it.
+	 *
+	 * @param WC_Product $variation Variation being saved.
+	 * @param int|string $i         Posted variation loop index.
+	 */
+	public static function admin_capture_variation_pricing( $variation, $i ) {
+		if ( ! self::wc_supported() || ! $variation instanceof WC_Product || ! $variation->is_type( 'variation' ) ) {
+			return;
+		}
+		$variation_id = (int) $variation->get_id();
+		$index        = is_numeric( $i ) ? (int) $i : -1;
+		if ( $variation_id <= 0 || $index < 0 || ! isset( $_POST['variable_post_id'][ $index ] ) || (int) $_POST['variable_post_id'][ $index ] !== $variation_id ) {
+			return;
+		}
+		if ( ! isset( self::$pre_save_pricing[ $variation_id ] ) ) {
+			self::$pre_save_pricing[ $variation_id ] = self::read_pricing_state( $variation_id );
+		}
+	}
+
+	/**
+	 * Clear captured pre-save pricing state after a product admin save completes.
+	 *
+	 * @param int $product_id Product ID.
+	 */
+	public static function clear_pre_save_pricing( $product_id ) {
+		$product_id = (int) $product_id;
+		$children   = isset( self::$pre_save_children[ $product_id ] ) ? self::$pre_save_children[ $product_id ] : array();
+		unset( self::$pre_save_pricing[ $product_id ], self::$pre_save_children[ $product_id ] );
+		foreach ( $children as $child_id ) {
+			unset( self::$pre_save_pricing[ (int) $child_id ] );
+		}
+	}
+
+	/**
 	 * Restore the exact plugin-owned schedule before WooCommerce saves a product from
 	 * the admin form when its date-only sale inputs still represent the stored offer dates.
 	 *
@@ -1362,10 +1538,10 @@ class SITO_Lifecycle {
 	 * @param array      $posted  Raw posted date-only inputs: from/to (null when absent).
 	 */
 	private static function restore_schedule_from_posted_dates( $product, $stored, $posted ) {
-		if ( is_string( $posted['from'] ) && '' !== $posted['from'] && $posted['from'] === wp_date( 'Y-m-d', (int) $stored['from'] ) ) {
+		if ( is_string( $posted['from'] ) && '' !== $posted['from'] && $posted['from'] === SITO_Offer::format_gregorian_date( (int) $stored['from'] ) ) {
 			$product->set_date_on_sale_from( SITO_Offer::wc_date( (int) $stored['from'] ) );
 		}
-		if ( is_string( $posted['to'] ) && '' !== $posted['to'] && $posted['to'] === wp_date( 'Y-m-d', (int) $stored['to'] ) ) {
+		if ( is_string( $posted['to'] ) && '' !== $posted['to'] && $posted['to'] === SITO_Offer::format_gregorian_date( (int) $stored['to'] ) ) {
 			$product->set_date_on_sale_to( SITO_Offer::wc_date( (int) $stored['to'] ) );
 		}
 	}

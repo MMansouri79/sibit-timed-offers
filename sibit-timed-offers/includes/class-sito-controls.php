@@ -63,6 +63,19 @@ class SITO_Countdown_Controls {
 		}
 
 		$stack->add_control(
+			$p . 'persian_digits',
+			array(
+				'label'        => __( 'Persian numerals', 'sibit-timed-offers' ),
+				'description'  => __( 'Display countdown numbers using Persian digits (۰-۹).', 'sibit-timed-offers' ),
+				'type'         => \Elementor\Controls_Manager::SWITCHER,
+				'label_on'     => __( 'Show', 'sibit-timed-offers' ),
+				'label_off'    => __( 'Hide', 'sibit-timed-offers' ),
+				'return_value' => 'yes',
+				'default'      => '',
+			)
+		);
+
+		$stack->add_control(
 			$p . 'show_labels',
 			array(
 				'label'        => __( 'Show labels', 'sibit-timed-offers' ),
@@ -260,6 +273,7 @@ class SITO_Countdown_Controls {
 			'show_separator' => self::is_on( $settings, $p . 'separator_show' ),
 			'separator'      => isset( $settings[ $p . 'separator_char' ] ) ? (string) $settings[ $p . 'separator_char' ] : ':',
 			'dir'            => $direction,
+			'persian_digits' => isset( $settings[ $p . 'persian_digits' ] ) && 'yes' === $settings[ $p . 'persian_digits' ],
 		);
 	}
 

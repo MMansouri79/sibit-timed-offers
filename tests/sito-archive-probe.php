@@ -27,7 +27,7 @@ $archive = $manager->get_widget_types()['woocommerce-archive-products'];
 SITO_Elementor::add_archive_controls( $archive, 'section_query' );
 $controls = $archive->get_controls();
 echo 'control_count=' . count( $controls ) . "\n";
-foreach ( array( 'sito_archive_enabled', 'sito_archive_position', 'sito_archive_label_preset', 'sito_archive_section_style_container', 'sito_archive_container_padding', 'sito_archive_container_padding_mobile', 'sito_archive_box_background_background', 'sito_archive_number_typography_typography', 'sito_archive_separator_color' ) as $id ) {
+foreach ( array( 'sito_archive_enabled', 'sito_archive_position', 'sito_archive_label_preset', 'sito_archive_persian_digits', 'sito_archive_section_style_container', 'sito_archive_container_padding', 'sito_archive_container_padding_mobile', 'sito_archive_box_background_background', 'sito_archive_number_typography_typography', 'sito_archive_separator_color' ) as $id ) {
 	echo $id . '=' . ( isset( $controls[ $id ] ) ? 'yes' : 'NO' ) . "\n";
 }
 $post_id = wp_insert_post( array(
@@ -53,6 +53,7 @@ $data = array(
 						'widgetType' => 'woocommerce-archive-products',
 						'settings'   => array(
 							'sito_archive_enabled'               => 'yes',
+							'sito_archive_persian_digits'        => 'yes',
 							'sito_archive_container_width'       => array( 'unit' => '%', 'size' => 80 ),
 							'sito_archive_container_width_mobile'=> array( 'unit' => '%', 'size' => 100 ),
 							'sito_archive_container_padding'     => array( 'unit' => 'px', 'top' => '10', 'right' => '20', 'bottom' => '30', 'left' => '40', 'isLinked' => false ),

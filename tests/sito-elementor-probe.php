@@ -39,7 +39,7 @@ try {
 	$controls = $widget->get_controls();
 	p( 'control count', count( $controls ) );
 	$names = array_keys( $controls );
-	$want  = array( 'section_content', 'label_preset', 'label_days', 'label_hours', 'label_minutes', 'label_seconds', 'show_labels', 'label_position', 'show_days', 'show_hours', 'show_minutes', 'show_seconds', 'layout', 'alignment', 'separator_show', 'separator_char', 'direction', 'section_style_container', 'container_width', 'container_padding', 'section_style_boxes', 'box_background_background', 'box_width', 'boxes_gap', 'section_style_numbers', 'number_typography_typography', 'number_typography_font_size', 'number_color', 'number_text_shadow_text_shadow', 'section_style_labels', 'label_typography_typography', 'label_color', 'label_padding', 'label_alignment', 'label_spacing', 'section_style_separators', 'separator_color', 'separator_size', 'separator_alignment', 'separator_spacing', 'separator_typography_typography' );
+	$want  = array( 'section_content', 'label_preset', 'label_days', 'label_hours', 'label_minutes', 'label_seconds', 'show_labels', 'label_position', 'persian_digits', 'show_days', 'show_hours', 'show_minutes', 'show_seconds', 'layout', 'alignment', 'separator_show', 'separator_char', 'direction', 'section_style_container', 'container_width', 'container_padding', 'section_style_boxes', 'box_background_background', 'box_width', 'boxes_gap', 'section_style_numbers', 'number_typography_typography', 'number_typography_font_size', 'number_color', 'number_text_shadow_text_shadow', 'section_style_labels', 'label_typography_typography', 'label_color', 'label_padding', 'label_alignment', 'label_spacing', 'section_style_separators', 'separator_color', 'separator_size', 'separator_alignment', 'separator_spacing', 'separator_typography_typography' );
 	foreach ( $want as $name ) {
 		if ( ! in_array( $name, $names, true ) ) {
 			p( 'MISSING CONTROL', $name );
@@ -123,6 +123,19 @@ $html_fa = $render_widget( array(
 p( 'persian render labels', false !== strpos( $html_fa, 'روز' ) && false !== strpos( $html_fa, 'ساعت' ) && false !== strpos( $html_fa, 'دقیقه' ) && false !== strpos( $html_fa, 'ثانیه' ) );
 p( 'persian rtl dir attr', false !== strpos( $html_fa, 'dir="rtl"' ) );
 p( 'label position above class', false !== strpos( $html_fa, 'sito-countdown__box--label-above' ) );
+
+$html_pfa = $render_widget( array(
+	'label_preset'   => 'persian',
+	'show_labels'    => 'yes',
+	'persian_digits' => 'yes',
+	'show_days'      => 'yes',
+	'show_hours'     => 'yes',
+	'show_minutes'   => 'yes',
+	'show_seconds'   => 'yes',
+	'direction'      => 'rtl',
+) );
+p( 'persian digits option attr', false !== strpos( $html_pfa, 'data-sito-persian-digits="1"' ) );
+p( 'persian digits initial output', false !== strpos( $html_pfa, 'data-sito-unit="days">۰۱<' ) && false !== strpos( $html_pfa, 'data-sito-unit="hours">۰۱<' ) );
 
 $html_custom = $render_widget( array(
 	'label_preset'   => 'custom',

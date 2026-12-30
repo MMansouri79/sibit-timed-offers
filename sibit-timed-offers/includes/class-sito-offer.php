@@ -71,6 +71,11 @@ class SITO_Offer {
 	/**
 	 * Parse an administrator datetime string in the site timezone into a UTC timestamp.
 	 *
+	 * Accepts both Jalali (`1405/10/10 10:30`, `1405-10-10T10:30`) and Gregorian
+	 * (`2026-12-30 10:30`) administrator input, with Persian or English numerals.
+	 * Jalali input is converted to Gregorian using wp_timezone() before timestamping.
+	 * A dashed year of 1405 (or lower) is always treated as Jalali, never Gregorian.
+	 *
 	 * @param string $value Raw datetime string.
 	 * @return int UTC timestamp, or 0 when invalid.
 	 */
@@ -79,27 +84,64 @@ class SITO_Offer {
 		if ( '' === $value ) {
 			return 0;
 		}
-		$timezone = wp_timezone();
-		$formats  = array( 'Y-m-d\TH:i', 'Y-m-d H:i', 'Y-m-d\TH:i:s', 'Y-m-d H:i:s' );
-		foreach ( $formats as $format ) {
-			$date   = DateTimeImmutable::createFromFormat( '!' . $format, $value, $timezone );
-			$errors = DateTimeImmutable::getLastErrors();
-			$clean  = ( false === $errors ) || ( 0 === $errors['warning_count'] && 0 === $errors['error_count'] );
-			if ( $date && $clean ) {
-				return $date->getTimestamp();
-			}
+		$normalized = trim( SITO_Jalali::normalize_digits( $value ) );
+		if ( ! preg_match( '/^(\d{1,4})([\/-])(\d{1,2})\2(\d{1,2})[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/', $normalized, $m ) ) {
+			return 0;
 		}
+		$year   = (int) $m[1];
+		$sep    = $m[2];
+		$month  = (int) $m[3];
+		$day    = (int) $m[4];
+		$hour   = (int) $m[5];
+		$minute = (int) $m[6];
+		$second = isset( $m[7] ) && '' !== $m[7] ? (int) $m[7] : 0;
+
+		if ( '/' === $sep || $year <= 1600 ) {
+			$timestamp = SITO_Jalali::to_timestamp( $year, $month, $day, $hour, $minute, $second );
+			return $timestamp ? $timestamp : 0;
+		}
+		if ( $year >= 1700 ) {
+			$timestamp = SITO_Jalali::gregorian_to_timestamp( $year, $month, $day, $hour, $minute, $second );
+			return $timestamp ? $timestamp : 0;
+		}
+		// Years 1601-1699 are ambiguous between the two calendars: reject rather than guess.
 		return 0;
 	}
 
 	/**
-	 * Format a UTC timestamp for a datetime-local input in the site timezone.
+	 * Format a UTC timestamp for a Gregorian datetime-local value in the site timezone.
+	 *
+	 * Uses DateTimeImmutable directly so third-party date localization filters cannot
+	 * alter machine-readable Gregorian values.
 	 *
 	 * @param int $timestamp UTC timestamp.
 	 * @return string
 	 */
 	public static function format_local( $timestamp ) {
-		return wp_date( 'Y-m-d\TH:i', (int) $timestamp, wp_timezone() );
+		$date = ( new DateTimeImmutable( '@' . (int) $timestamp ) )->setTimezone( wp_timezone() );
+		return $date->format( 'Y-m-d\TH:i' );
+	}
+
+	/**
+	 * Format a UTC timestamp as a machine-readable Gregorian Y-m-d date in the site timezone.
+	 *
+	 * @param int $timestamp UTC timestamp.
+	 * @return string
+	 */
+	public static function format_gregorian_date( $timestamp ) {
+		$date = ( new DateTimeImmutable( '@' . (int) $timestamp ) )->setTimezone( wp_timezone() );
+		return $date->format( 'Y-m-d' );
+	}
+
+	/**
+	 * Format a UTC timestamp as a Jalali administrator string in the site timezone.
+	 *
+	 * @param int  $timestamp      UTC timestamp.
+	 * @param bool $persian_digits Use Persian numerals.
+	 * @return string
+	 */
+	public static function format_jalali_local( $timestamp, $persian_digits = true ) {
+		return SITO_Jalali::format_local( (int) $timestamp, $persian_digits );
 	}
 
 	/**

@@ -56,6 +56,27 @@ class SITO_Frontend {
 		foreach ( array_keys( self::$loop_hooks ) as $hook ) {
 			add_action( $hook, array( __CLASS__, 'render_loop' ), 15 );
 		}
+		add_action( 'wp_ajax_sito_countdown_time', array( __CLASS__, 'ajax_server_time' ) );
+		add_action( 'wp_ajax_nopriv_sito_countdown_time', array( __CLASS__, 'ajax_server_time' ) );
+	}
+
+	/**
+	 * Lightweight non-cacheable server-time endpoint for countdown synchronization.
+	 *
+	 * Returns only the current server timestamp in milliseconds; no product,
+	 * pricing or site configuration data is exposed.
+	 */
+	public static function ajax_server_time() {
+		if ( ! headers_sent() ) {
+			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+			header( 'Pragma: no-cache' );
+		}
+		nocache_headers();
+		wp_send_json_success(
+			array(
+				'timestamp' => (int) round( microtime( true ) * 1000 ),
+			)
+		);
 	}
 
 	/**
@@ -88,6 +109,14 @@ class SITO_Frontend {
 	public static function register_assets() {
 		wp_register_style( 'sito-countdown', SITO_URL . 'assets/css/countdown.css', array(), SITO_VERSION );
 		wp_register_script( 'sito-countdown', SITO_URL . 'assets/js/countdown.js', array(), SITO_VERSION, true );
+		wp_localize_script(
+			'sito-countdown',
+			'SitoCountdownConfig',
+			array(
+				'ajaxUrl' => admin_url( 'admin-ajax.php' ),
+				'action'  => 'sito_countdown_time',
+			)
+		);
 	}
 
 	/**
@@ -321,12 +350,14 @@ class SITO_Frontend {
 			'show_separator' => true,
 			'separator'      => ':',
 			'dir'            => '',
+			'persian_digits' => false,
 			'class'          => '',
 			'style'          => '',
 		);
-		$args = array_merge( $defaults, $args );
+		$args          = array_merge( $defaults, $args );
 		$args['start'] = (int) $args['start'];
 		$args['end']   = (int) $args['end'];
+		$persian       = ! empty( $args['persian_digits'] ) && ! in_array( $args['persian_digits'], array( 'no', 'false', '0', 0, false ), true );
 		if ( $args['end'] <= 0 || $args['end'] <= $args['start'] ) {
 			return '';
 		}
@@ -356,6 +387,9 @@ class SITO_Frontend {
 		$dir      = in_array( $args['dir'], array( 'ltr', 'rtl' ), true ) ? $args['dir'] : '';
 
 		$html  = '<div class="' . esc_attr( $classes ) . '" data-sito-countdown data-start="' . esc_attr( $args['start'] ) . '" data-end="' . esc_attr( $args['end'] ) . '"';
+		if ( $persian ) {
+			$html .= ' data-sito-persian-digits="1"';
+		}
 		if ( '' !== $dir ) {
 			$html .= ' dir="' . esc_attr( $dir ) . '"';
 		}
@@ -377,8 +411,12 @@ class SITO_Frontend {
 			if ( $args['show_labels'] ) {
 				$box_class .= ' sito-countdown__box--label-' . $position;
 			}
+			$number = str_pad( (string) $values[ $unit ], 2, '0', STR_PAD_LEFT );
+			if ( $persian ) {
+				$number = SITO_Jalali::to_persian_digits( $number );
+			}
 			$html .= '<span class="' . esc_attr( $box_class ) . '">';
-			$html .= '<span class="sito-countdown__number" data-sito-unit="' . esc_attr( $unit ) . '">' . esc_html( str_pad( (string) $values[ $unit ], 2, '0', STR_PAD_LEFT ) ) . '</span>';
+			$html .= '<span class="sito-countdown__number" data-sito-unit="' . esc_attr( $unit ) . '">' . esc_html( $number ) . '</span>';
 			if ( $args['show_labels'] ) {
 				$label = isset( $args['labels'][ $unit ] ) ? (string) $args['labels'][ $unit ] : '';
 				$html .= '<span class="sito-countdown__label">' . esc_html( $label ) . '</span>';

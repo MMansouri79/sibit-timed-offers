@@ -20,9 +20,58 @@
 	padding: 6px 12px 12px;
 }
 
-.sito-offer__field input[type="datetime-local"] {
-	width: 220px;
+.sito-offer .sito-offer__field--datetime .sito-picker {
+	position: relative;
+	display: inline-block;
+	width: 300px;
 	max-width: 100%;
+	vertical-align: middle;
+}
+
+.sito-offer .sito-picker__control {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+}
+
+.sito-offer .sito-picker__input {
+	width: 170px;
+	max-width: 100%;
+	box-sizing: border-box;
+	text-align: right;
+	direction: rtl;
+	font-variant-numeric: tabular-nums;
+}
+
+.sito-offer .sito-picker__input--invalid {
+	border-color: #d63638 !important;
+	box-shadow: 0 0 0 1px #d63638 !important;
+}
+
+.sito-offer .sito-picker__toggle {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 36px;
+	padding: 0 6px;
+}
+
+.sito-offer .sito-picker__toggle .dashicons {
+	margin: 0;
+	font-size: 18px;
+	line-height: 1;
+}
+
+.sito-offer .sito-picker__clear {
+	font-size: 12px;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.sito-offer__timezone {
+	display: block;
+	margin: 4px 0 10px;
 }
 
 .sito-offer__select {
@@ -43,4 +92,132 @@
 .sito-offer__help {
 	display: block;
 	margin: 8px 0 0;
+}
+
+/* Calendar popup is moved to <body> so it is never clipped by admin panels. */
+.sito-picker__popup {
+	position: fixed;
+	width: 310px;
+	max-width: calc(100vw - 16px);
+	padding: 10px;
+	background: #fff;
+	color: #1d2327;
+	border: 1px solid #8c8f94;
+	border-radius: 4px;
+	box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+	box-sizing: border-box;
+	direction: rtl;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.sito-picker__popup[hidden] {
+	display: none !important;
+}
+
+.sito-picker__popup *,
+.sito-picker__popup *::before,
+.sito-picker__popup *::after {
+	box-sizing: border-box;
+}
+
+.sito-picker__header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 2px;
+	margin-bottom: 8px;
+}
+
+.sito-picker__nav {
+	padding: 2px 5px;
+	font-size: 16px;
+	line-height: 1.4;
+	text-decoration: none;
+}
+
+.sito-picker__select {
+	max-width: 100%;
+	min-height: 28px;
+	font-size: 13px;
+}
+
+.sito-picker__weekdays,
+.sito-picker__grid {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	gap: 2px;
+}
+
+.sito-picker__weekday {
+	padding: 4px 0;
+	text-align: center;
+	font-size: 11px;
+	font-weight: 600;
+	color: #50575e;
+}
+
+.sito-picker__blank,
+.sito-picker__day {
+	min-height: 32px;
+}
+
+.sito-picker__day {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: #f6f7f7;
+	color: #1d2327;
+	cursor: pointer;
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+
+.sito-picker__day:hover,
+.sito-picker__day:focus {
+	background: #e5f5fa;
+	border-color: #2271b1;
+	outline: none;
+}
+
+.sito-picker__day.is-today {
+	border-color: #72aee6;
+}
+
+.sito-picker__day.is-selected {
+	background: #2271b1;
+	border-color: #2271b1;
+	color: #fff;
+}
+
+.sito-picker__time {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	margin-top: 10px;
+	padding-top: 8px;
+	border-top: 1px solid #dcdcde;
+	font-size: 12px;
+}
+
+.sito-picker__time label {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	margin: 0;
+	font-weight: 400;
+}
+
+.sito-picker__apply {
+	margin-inline-start: auto;
+}
+
+.sito-picker__today,
+.sito-picker__close {
+	text-decoration: none;
+	font-size: 12px;
 }

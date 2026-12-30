@@ -1,4 +1,10 @@
-# Testing report — Sibit Timed Offers 1.0.3
+# Testing report — Sibit Timed Offers 1.0.4
+
+## v1.0.4 HPOS compatibility
+
+Audit: plugin PHP has no order/order-meta access (`WC_Order`, `wc_get_order`, `shop_order`, `wc_orders`); the only direct database query targets `postmeta`/`posts` for product variations, and `get_posts()` queries `product`/`product_variation`. The main plugin file declares `custom_order_tables` compatibility with `Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true )` on `before_woocommerce_init`. Verified against WooCommerce 11.4.1 and re-ran all existing suites (details below remain the v1.0.3 baseline plus the same regression checks). No storage settings were changed.
+
+## v1.0.3 testing baseline
 
 Date: 2026-12-30. All tests ran locally on Windows against throwaway installs in a temp directory. No production site was touched. **This report is not a production-readiness sign-off:** critical WooCommerce pricing/scheduling/admin-save paths were verified in real WordPress/WooCommerce/Action Scheduler runs, the Jalali popup was checked in headless Chrome, and the countdown sync logic in Node, but Elementor Pro, a real WP Rocket install, Persian WooCommerce/WP-Parsidate, checkout/order creation, actual WooCommerce 10.5–11.3 runtimes, and other untested versions were not. See [v1.0.3 issue status](#v103-issue-status), [v1.0.2 issue status](#v102-issue-status), [v1.0.1 issue status](#v101-issue-status-preserved) and [Not verified](#not-verified--untested-honest-gaps).
 

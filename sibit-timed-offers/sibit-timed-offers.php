@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Sibit Timed Offers
  * Description: Lightweight scheduled offers for WooCommerce built on native sale prices and sale schedules, with an Elementor countdown widget.
- * Version: 1.0.3
+ * Version: 1.0.4
  * Author: Sibit
  * Requires at least: 6.0
  * Requires PHP: 7.4
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SITO_VERSION', '1.0.3' );
+define( 'SITO_VERSION', '1.0.4' );
 define( 'SITO_FILE', __FILE__ );
 define( 'SITO_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SITO_URL', plugin_dir_url( __FILE__ ) );
@@ -50,6 +50,16 @@ function sito_bootstrap() {
 }
 add_action( 'plugins_loaded', 'sito_bootstrap', 20 );
 add_action( 'elementor/loaded', 'sito_init_elementor' );
+
+// The plugin only reads/writes product posts and postmeta; it never accesses orders.
+add_action(
+	'before_woocommerce_init',
+	function () {
+		if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+		}
+	}
+);
 
 /**
  * Load the Elementor integration once Elementor is available.

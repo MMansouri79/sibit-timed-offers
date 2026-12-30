@@ -4,13 +4,13 @@ Standalone WordPress plugin for WooCommerce that schedules an existing **Sale Pr
 
 No extra pricing engine, no custom price fields, no ACF, no separate admin menu. Everything runs on WooCommerce's native sale price, sale schedule, product CRUD, and Action Scheduler.
 
-- **Version:** 1.0.3
+- **Version:** 1.0.4
 - **Requires:** WordPress 6.0+, PHP 7.4+, WooCommerce **10.5.0+** (runtime-verified on 11.4.1 with its bundled Action Scheduler 4.2.0; 10.5.0 source-checked)
 - **Optional:** Elementor (free) for the countdown widget. Elementor Pro Loop Grid / Loop Carousel / Archive Products integration is implemented but was not runtime-tested (see [Known limitations](#known-limitations)).
 
 ## Installation
 
-1. Upload `sibit-timed-offers-1.0.3.zip` via **Plugins → Add New → Upload Plugin**, or copy the `sibit-timed-offers/` folder to `wp-content/plugins/`.
+1. Upload `sibit-timed-offers-1.0.4.zip` via **Plugins → Add New → Upload Plugin**, or copy the `sibit-timed-offers/` folder to `wp-content/plugins/`.
 2. Activate **Sibit Timed Offers**. WooCommerce must be active; otherwise the plugin shows an admin notice and does nothing. WooCommerce 10.5.0 or newer is required; older versions show an admin error, and timed-offer pricing/category operations are blocked while existing offers are left untouched.
 3. No setup screen or database tables are created. Upgrading from v1.0.0–v1.0.2 keeps all offer data: the version option `sito_offer_version` triggers a one-time reconciliation on `init` (and activation also reconciles). Stored offer start/end values remain Unix timestamps; no migration runs and the exact timestamps of existing offers are unchanged.
 
@@ -188,6 +188,10 @@ Stored meta: `_sito_offer_start`, `_sito_offer_end`, `_sito_offer_category` (con
 - The plugin does not modify core WordPress/WooCommerce/Elementor files, does not register global date/timezone filters, and does not alter the unrelated WooCommerce date controls.
 
 ## Changelog
+
+### 1.0.4
+
+- Declared compatibility with WooCommerce High-Performance Order Storage (HPOS / `custom_order_tables`) via `FeaturesUtil::declare_compatibility()` on `before_woocommerce_init`. The plugin only reads/writes product posts and product postmeta (plus product taxonomy/options) and never accesses orders or order meta, so no order-storage changes were needed.
 
 ### 1.0.3
 

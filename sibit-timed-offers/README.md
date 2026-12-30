@@ -4,15 +4,15 @@ Standalone WordPress plugin for WooCommerce that schedules an existing **Sale Pr
 
 No extra pricing engine, no custom price fields, no ACF, no separate admin menu. Everything runs on WooCommerce's native sale price, sale schedule, product CRUD, and Action Scheduler.
 
-- **Version:** 1.0.1
-- **Requires:** WordPress 6.0+, PHP 7.4+, WooCommerce (tested on 11.4.1 with its bundled Action Scheduler 4.2.0)
+- **Version:** 1.0.2
+- **Requires:** WordPress 6.0+, PHP 7.4+, WooCommerce **10.5.0+** (runtime-verified on 11.4.1 with its bundled Action Scheduler 4.2.0; 10.5.0 source-checked)
 - **Optional:** Elementor (free) for the countdown widget. Elementor Pro Loop Grid / Loop Carousel / Archive Products integration is implemented but was not runtime-tested (see [Known limitations](#known-limitations)).
 
 ## Installation
 
-1. Upload `sibit-timed-offers-1.0.1.zip` via **Plugins → Add New → Upload Plugin**, or copy the `sibit-timed-offers/` folder to `wp-content/plugins/`.
-2. Activate **Sibit Timed Offers**. WooCommerce must be active; otherwise the plugin shows an admin notice and does nothing.
-3. No setup screen or database tables are created. Upgrading from v1.0.0 keeps all offer data: the version option `sito_offer_version` triggers a one-time reconciliation on `init` (and activation also reconciles).
+1. Upload `sibit-timed-offers-1.0.2.zip` via **Plugins → Add New → Upload Plugin**, or copy the `sibit-timed-offers/` folder to `wp-content/plugins/`.
+2. Activate **Sibit Timed Offers**. WooCommerce must be active; otherwise the plugin shows an admin notice and does nothing. WooCommerce 10.5.0 or newer is required; older versions show an admin error, and timed-offer pricing/category operations are blocked while existing offers are left untouched.
+3. No setup screen or database tables are created. Upgrading from v1.0.0 or v1.0.1 keeps all offer data: the version option `sito_offer_version` triggers a one-time reconciliation on `init` (and activation also reconciles).
 
 ## Configuring an offer
 
@@ -38,7 +38,8 @@ Invalid input is rejected with a WooCommerce admin error and nothing is changed.
 | Late / duplicate / stale jobs | Handlers read current state at runtime: an early job reschedules itself, a late start only cleans up (never assigns the category), duplicate starts are idempotent, and jobs for removed offers do nothing. |
 | Save while active | Native dates are reconciled. If the product no longer has a valid participating sale (price removed/raised, schedule manually changed), the owned category is removed and the countdown hides. Adding a valid sale price back restores participation on the next save. |
 | Save active → future | The owned category is removed immediately and the schedule and jobs are replaced. |
-| External changes | `woocommerce_update_product` and `woocommerce_update_product_variation` (priority 30) reconcile the offer after admin saves, Bulk Edit, REST API and direct `WC_Product::save()` calls. |
+| External changes | `woocommerce_update_product` and `woocommerce_update_product_variation` (priority 30) reconcile the offer after admin saves, Bulk Edit, REST API and direct `WC_Product::save()` calls. Ordinary products without offer config or ownership metadata return early without product loads, writes, jobs or cache purges. |
+| WooCommerce admin form normalization | WooCommerce rewrites its date-only Sale price dates to `00:00:00` / `23:59:59` before saving. On `woocommerce_admin_process_product_object` and `woocommerce_admin_process_variation_object`, when the submitted classic-form date inputs still match the stored offer's site-timezone calendar dates, the plugin restores the exact stored start/expiry timestamps before WooCommerce saves. This covers simple products, variable parents and variations saved from the variations AJAX endpoint. Changed or cleared WooCommerce date inputs are genuine manual edits and are never restored over. If the plugin offer fields are unchanged, the admin callback skips re-applying the offer so jobs are not churned; changing plugin start/expiry/category still applies the new exact timestamps. |
 
 ### Pricing ownership rules
 
@@ -56,9 +57,22 @@ Invalid input is rejected with a WooCommerce admin error and nothing is changed.
 - Deactivation cancels all pending plugin jobs and removes plugin-owned categories. Offer configuration meta and native WooCommerce sale dates are intentionally kept, so WooCommerce's native schedule still ends an active sale while the plugin is inactive.
 - Activation re-syncs every product with offer meta: expired offers are cleaned up, future/active offers are rescheduled, and the category is re-assigned for active offers.
 
-### Scheduling failures
+### Scheduling failures and recovery
 
-If Action Scheduler is unavailable or `as_schedule_single_action()` fails, the offer still stores the native sale schedule (WooCommerce pricing works) but the category transition cannot run. The plugin checks the returned action ID or an existing action at the same timestamp, reports the failure through `do_action( 'sito_offer_schedule_failed', $product_id, $errors )`, logs it to the WooCommerce logger (`source=sibit-timed-offers`), and surfaces an admin error on save.
+Required Action Scheduler jobs are part of activation. If Action Scheduler is unavailable or `as_schedule_single_action()` fails for either the start or expiry job:
+
+- the half-applied change is rolled back to a snapshot of the previous offer configuration, ownership meta, native sale dates, categories and pending jobs;
+- when a previous valid offer existed, its schedule and jobs are restored where the scheduler allows it; otherwise its plugin-owned promotional category is removed so a product is never left in the offer category without a reliable expiry job;
+- a failed new offer leaves no offer meta, native dates or promo category behind; the product is not placed in the category before the jobs are registered;
+- the failure is reported through `do_action( 'sito_offer_schedule_failed', $product_id, $errors )`, logged through the WooCommerce logger (`source=sibit-timed-offers`), and surfaced as an admin error on save.
+
+Missing jobs for a configured offer are re-registered idempotently on the next product/variation save, on start/early-expiry handler runs, and during reconciliation/activation/upgrade. An existing job at the exact expected timestamp is reused rather than duplicated.
+
+### WooCommerce compatibility
+
+- **Minimum:** WooCommerce 10.5.0. WooCommerce 10.5.0 introduced per-product Action Scheduler sale events that apply/end sales without clearing the native sale dates; earlier releases cleared native sale dates in the daily cron, which conflicts with exact plugin-owned schedule tracking. Unsupported versions get an admin error notice; offer apply/reconcile/scheduled handlers and admin saves are blocked without touching existing stored offers.
+- **Verified at runtime:** WooCommerce 11.4.1 (bundled Action Scheduler 4.2.0), WordPress 7.2, PHP 8.3.32. WooCommerce 10.5.0 was source-checked for the per-product sale-event API but not run in the test environment; versions 10.5.0–11.3.x were not runtime-tested.
+- The plugin header declares `WC requires at least: 10.5` and `WC tested up to: 11.4.1`.
 
 ## Elementor: Timed Offer Countdown widget
 
@@ -96,7 +110,7 @@ On every save, start/activation, category assignment/removal and expiry the plug
 - bumps the WooCommerce `product` transient version (`WC_Cache_Helper::get_transient_version( 'product', true )`), covering shop/category product query caches;
 - clears the plugin's own per-request render cache;
 - when WP Rocket is active (`function_exists` guards only), calls `rocket_clean_post()` for the product and the shop page, and `rocket_clean_term()` for the offer category and the product's categories;
-- fires `do_action( 'sito_offer_invalidated', $product_id, $reason )` — the single documented integration point for other page caches/CDNs or cached Elementor grids/carousels containing the product. `reason` is one of `saved`, `activated`, `expired`, `expired_reconcile`, `expired_admin_cleanup`, `cancelled`, `category_assigned`, `category_removed`, `category_missing`, `start_invalid`, `late_start`, `product_saved`, `variation_saved`, `reconciled`, etc.
+- fires `do_action( 'sito_offer_invalidated', $product_id, $reason )` — the single documented integration point for other page caches/CDNs or cached Elementor grids/carousels containing the product. `reason` is one of `saved`, `activated`, `expired`, `expired_reconcile`, `expired_admin_cleanup`, `cancelled`, `category_assigned`, `category_removed`, `category_missing`, `start_invalid`, `late_start`, `product_saved`, `variation_saved`, `reconciled`, `rolled_back`, `expire_reschedule_failed`, etc.
 
 Invalidation runs even when the product already had the offer category before activation. There is no whole-site purge on every transition.
 
@@ -142,13 +156,28 @@ Stored meta: `_sito_offer_start`, `_sito_offer_end`, `_sito_offer_category` (con
 - **Elementor version compatibility:** the widget class is required lazily from `elementor/widgets/register` because Elementor 4.x only defines `Elementor\Widget_Base` when its widgets manager boots. In Elementor 4.4.4 with its responsive-controls experiment enabled, responsive controls are stored as one `is_responsive` control (no `_mobile` suffix) and Elementor still generated the expected `@media` rules for both the widget and the archive probe; older Elementor versions use per-device `_mobile`/`_tablet` controls.
 - Category assignment and countdown rendering depend on Action Scheduler jobs running. If WP-Cron is disabled and Action Scheduler is not driven by a server cron/CLI runner, jobs run late. Late runs are handled safely (no late category assignment; cleanup happens when the job eventually runs), and a cleared-sale product loses the category at the next reconciliation, but the category appears/removes only when the job runs.
 - The countdown is client-clock based.
+- WooCommerce version compatibility was runtime-verified only on 11.4.1. WooCommerce 10.5.0 is the declared minimum based on source inspection of its per-product scheduled-sale implementation; actual 10.5.0–11.3.x runtimes were not installed and tested. Unsupported-version guards were tested by forging `WC_VERSION` to 10.4.3 on the 11.4.1 test install.
 - WooCommerce 11.x can leave a variation's stored `_price` meta and the variable parent's price range at the sale value after a scheduled variation sale ends; the expiry/activate paths call `wc_apply_sale_state_for_product( $variation, 'end' )` (when available) and resync to correct this.
 - Cached HTML pages and cached Elementor grids/carousels need external purging on offer transitions; only WooCommerce transients and WP Rocket's product/term caches (when present) are invalidated. Use the `sito_offer_invalidated` hook for other caches.
 - Uninstall is not handled by an `uninstall.php`: deactivating keeps configuration meta by design. Deleting the plugin does not remove offer meta or native sale dates.
 - The plugin does not create sale prices: the existing WooCommerce Sale Price field is the discounted price.
 
+## Changelog
+
+### 1.0.2
+
+- Fixed classic WooCommerce admin saves rewriting plugin-owned offer start/expiry timestamps to `00:00:00`/`23:59:59`, covering simple products, variable parents and variations saved via the variations AJAX handler; genuine manual WooCommerce date changes remain respected.
+- Declared and enforced minimum WooCommerce 10.5.0 with an admin error notice and guards preventing unsafe pricing/category operations on unsupported versions.
+- Made offer activation transactional: Action Scheduler start/expiry failures roll back to the previous valid state, never leave a product in the promo category without a reliable expiry job, log via the WooCommerce logger, and recover missing jobs idempotently on later saves/handlers.
+- Added early returns for ordinary products/variations with no offer config or ownership metadata, avoiding unnecessary queries, meta writes, scheduling calls and cache/ WP Rocket purges while keeping orphan cleanup and v1.0.0 ownership adoption.
+- Added focused v1.0.2 regression tests and unsupported-version gate tests; existing integration, regression, Elementor free probes and JS engine suites remain passing.
+
+### 1.0.1
+
+- Hardened ownership tracking against manually changed schedules, fixed duplicate archive countdowns, variable eligibility, expiry cleanup, cache invalidation and Elementor Archive Products styling controls. See `TESTING.md` for the full v1.0.1 matrix preserved in this release.
+
 ## Testing
 
 See [TESTING.md](TESTING.md) for the verified/unverified matrix, issue status and exact commands.
 
-Quick summary (WordPress 7.2, WooCommerce 11.4.1, bundled Action Scheduler 4.2.0, PHP 8.3.32): PHP lint and JS syntax pass; the original integration suite passed 190/190 assertions; the new v1.0.1 regression suite passed 188/188 across the 16 required scenarios; the JS engine passed 31/31 behavioral assertions in Node with a fake DOM; Elementor 4.4.4 free probes confirmed widget registration/controls/rendering and scoped responsive CSS generation for the archive controls. Elementor Pro, a real browser, WP Rocket as a real plugin, and checkout/order flows were not fully verified.
+Quick summary (WordPress 7.2, WooCommerce 11.4.1, bundled Action Scheduler 4.2.0, PHP 8.3.32): PHP lint and JS syntax pass; the original integration suite passed 190/190 assertions; the v1.0.1 regression suite passed 188/188; the new v1.0.2 focused suite passed 133/133 (real WooCommerce admin save handlers, scheduling failures/rollback/recovery, ordinary-product early returns, legacy adoption); the unsupported-WooCommerce gate test passed 14/14 (using a forged `WC_VERSION` on the same test install, not an actual old WooCommerce runtime); the JS engine passed 31/31 behavioral assertions in Node with a fake DOM; Elementor 4.4.4 free probes confirmed widget registration/controls/rendering and scoped responsive CSS generation for the archive controls. Elementor Pro, a real browser, WP Rocket as a real plugin, actual WooCommerce 10.5–11.3 runtimes, and checkout/order flows were not fully verified.

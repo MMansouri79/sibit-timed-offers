@@ -118,11 +118,17 @@ class SITO_Admin {
 		if ( ! wp_verify_nonce( $nonce, 'sito_save_offer' ) || ! current_user_can( 'edit_product', $post_id ) ) {
 			return;
 		}
-
-		$product = wc_get_product( $post_id );
-		if ( ! $product ) {
+		if ( ! SITO_Lifecycle::wc_supported() ) {
+			self::error(
+				sprintf(
+					/* translators: %s: minimum WooCommerce version */
+					__( 'Timed offer not saved: WooCommerce %s or newer is required.', 'sibit-timed-offers' ),
+					SITO_Lifecycle::MIN_WC
+				)
+			);
 			return;
 		}
+
 		$raw_stored     = SITO_Offer::get_raw( $post_id );
 		$stored_expired = $raw_stored && (int) $raw_stored['end'] <= time();
 		$just_expired   = SITO_Lifecycle::recently_expired_offer( $post_id );
@@ -162,6 +168,14 @@ class SITO_Admin {
 				SITO_Lifecycle::expire_offer( $post_id, 'expired_admin_cleanup' );
 				return;
 			}
+			if ( ! $raw_stored && ! SITO_Lifecycle::has_offer_state( $post_id, null, false ) ) {
+				// Ordinary product with nothing to clear: no product load, meta writes, jobs or cache work.
+				$posted_type = isset( $_POST['product-type'] ) ? sanitize_title( wp_unslash( $_POST['product-type'] ) ) : '';
+				$maybe_var   = 'variable' === $posted_type || '' === $posted_type;
+				if ( ! $maybe_var || ! SITO_Lifecycle::has_offer_state( $post_id, null, true ) ) {
+					return;
+				}
+			}
 			$result = SITO_Lifecycle::apply_offer( $post_id, null, $previous );
 			if ( is_wp_error( $result ) ) {
 				self::error( $result->get_error_message() );
@@ -169,6 +183,10 @@ class SITO_Admin {
 			return;
 		}
 
+		$product = wc_get_product( $post_id );
+		if ( ! $product ) {
+			return;
+		}
 		$errors = array();
 		if ( ! in_array( $product->get_type(), array( 'simple', 'variable' ), true ) ) {
 			$errors[] = __( 'Timed offer not saved: only simple and variable products are supported.', 'sibit-timed-offers' );
@@ -206,6 +224,13 @@ class SITO_Admin {
 			foreach ( array_unique( $errors ) as $message ) {
 				self::error( $message );
 			}
+			return;
+		}
+
+		if ( $previous && $raw_stored && $start === $stored_form_start && $end === $stored_form_end && $category === (int) $raw_stored['category'] ) {
+			// The offer form is unchanged. WooCommerce already saved the product and
+			// reconciliation preserved/dropped ownership based on the native schedule, so
+			// avoid cancelling and re-registering jobs or cycling the category on every edit.
 			return;
 		}
 

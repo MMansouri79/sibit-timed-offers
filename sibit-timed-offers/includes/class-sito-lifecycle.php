@@ -22,6 +22,7 @@ class SITO_Lifecycle {
 	const META_SCHEDULE  = '_sito_offer_schedule';  // Expected native sale schedule written by this plugin: from/to timestamps.
 	const META_RELEASED  = '_sito_offer_released';  // Variation excluded from the current offer after a manual schedule change or own schedule conflict.
 	const VERSION_OPTION = 'sito_offer_version';
+	const MIN_WC         = '10.5.0'; // First WooCommerce release with per-product scheduled sale events that leave native sale dates intact.
 
 	/**
 	 * Re-entrancy guard: stops reconciliation hooks from firing on the plugin's own saves.
@@ -38,6 +39,19 @@ class SITO_Lifecycle {
 	private static $just_expired = array();
 
 	/**
+	 * Whether the installed WooCommerce version supports this plugin's scheduling model.
+	 *
+	 * WooCommerce 10.5.0 introduced per-product Action Scheduler sale events. Older
+	 * releases cleared native sale dates in the daily cron when a sale started/ended,
+	 * which breaks ownership tracking of exact offer timestamps.
+	 *
+	 * @return bool
+	 */
+	public static function wc_supported() {
+		return defined( 'WC_VERSION' ) && version_compare( WC_VERSION, self::MIN_WC, '>=' );
+	}
+
+	/**
 	 * Register scheduled action handlers and WooCommerce reconciliation hooks.
 	 */
 	public static function init() {
@@ -46,12 +60,17 @@ class SITO_Lifecycle {
 		add_action( 'woocommerce_update_product', array( __CLASS__, 'on_product_saved' ), 30, 2 );
 		add_action( 'woocommerce_update_product_variation', array( __CLASS__, 'on_variation_saved' ), 30, 2 );
 		add_action( 'init', array( __CLASS__, 'maybe_upgrade' ), 30 );
+		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'admin_preserve_product_schedule' ), 10, 1 );
+		add_action( 'woocommerce_admin_process_variation_object', array( __CLASS__, 'admin_preserve_variation_schedule' ), 10, 2 );
 	}
 
 	/**
 	 * Reconcile every configured product after activation.
 	 */
 	public static function activate() {
+		if ( ! self::wc_supported() ) {
+			return;
+		}
 		if ( function_exists( 'update_option' ) ) {
 			update_option( self::VERSION_OPTION, SITO_VERSION );
 		}
@@ -61,10 +80,10 @@ class SITO_Lifecycle {
 	}
 
 	/**
-	 * Run one-time reconciliation after a plugin update (e.g. v1.0.0 -> v1.0.1).
+	 * Run one-time reconciliation after a plugin update (e.g. v1.0.0 -> v1.0.2).
 	 */
 	public static function maybe_upgrade() {
-		if ( get_option( self::VERSION_OPTION ) === SITO_VERSION ) {
+		if ( ! self::wc_supported() || get_option( self::VERSION_OPTION ) === SITO_VERSION ) {
 			return;
 		}
 		foreach ( SITO_Offer::product_ids_with_meta() as $product_id ) {
@@ -117,28 +136,15 @@ class SITO_Lifecycle {
 
 		foreach ( $jobs as $job ) {
 			list( $hook, $timestamp ) = $job;
-			$action_id                = 0;
-			$message                  = '';
-			try {
-				// The handler reads the current offer at run time, so duplicate or stale jobs are harmless.
-				$action_id = as_schedule_single_action( $timestamp, $hook, array( (int) $product_id ), self::GROUP, true );
-			} catch ( Throwable $e ) {
-				$message = $e->getMessage();
-			}
-			if ( ! $action_id && function_exists( 'as_next_scheduled_action' ) ) {
-				$next = as_next_scheduled_action( $hook, array( (int) $product_id ), self::GROUP );
-				if ( $next && (int) $next === $timestamp ) {
-					$action_id = (int) $next;
-				}
-			}
-			if ( ! $action_id ) {
+			$checked                  = self::ensure_scheduled( $hook, array( (int) $product_id ), (int) $timestamp );
+			if ( ! $checked['ok'] ) {
 				$result['ok']       = false;
 				$result['errors'][] = sprintf(
 					/* translators: 1: action hook, 2: product ID, 3: error message */
 					__( 'Could not schedule Action Scheduler job %1$s for product %2$d.%3$s', 'sibit-timed-offers' ),
 					$hook,
 					(int) $product_id,
-					'' !== $message ? ' ' . $message : ''
+					'' !== $checked['message'] ? ' ' . $checked['message'] : ''
 				);
 			}
 		}
@@ -146,6 +152,49 @@ class SITO_Lifecycle {
 			self::report_schedule_failure( $product_id, $result['errors'] );
 		}
 		return $result;
+	}
+
+	/**
+	 * Ensure a pending job exists for hook/args/group at the expected timestamp.
+	 *
+	 * An existing job at the exact timestamp is reused (idempotent). A missing job is
+	 * registered; a stale job scheduled for a different time is replaced. The handler
+	 * reads the current offer at run time, so duplicate or late runs are harmless.
+	 *
+	 * @param string $hook      Action hook.
+	 * @param array  $args      Action args.
+	 * @param int    $timestamp Expected UTC timestamp.
+	 * @return array{ok:bool,message:string}
+	 */
+	private static function ensure_scheduled( $hook, $args, $timestamp ) {
+		$has_lookup = function_exists( 'as_next_scheduled_action' );
+		if ( $has_lookup ) {
+			$next = as_next_scheduled_action( $hook, $args, self::GROUP );
+			if ( $next && (int) $next === $timestamp ) {
+				return array( 'ok' => true, 'message' => '' );
+			}
+			if ( $next && function_exists( 'as_unschedule_all_actions' ) ) {
+				// Stale job for a different timestamp: replace it with the expected one.
+				as_unschedule_all_actions( $hook, $args, self::GROUP );
+			}
+		}
+		$action_id = 0;
+		$message   = '';
+		try {
+			$action_id = as_schedule_single_action( $timestamp, $hook, $args, self::GROUP, true );
+		} catch ( Throwable $e ) {
+			$message = $e->getMessage();
+		}
+		if ( $action_id ) {
+			return array( 'ok' => true, 'message' => '' );
+		}
+		if ( $has_lookup ) {
+			$next = as_next_scheduled_action( $hook, $args, self::GROUP );
+			if ( $next && (int) $next === $timestamp ) {
+				return array( 'ok' => true, 'message' => '' );
+			}
+		}
+		return array( 'ok' => false, 'message' => $message );
 	}
 
 	/**
@@ -499,7 +548,10 @@ class SITO_Lifecycle {
 	 */
 	public static function apply_offer( $product_id, $new, $previous = null ) {
 		$product_id = (int) $product_id;
-		$product    = wc_get_product( $product_id );
+		if ( ! self::wc_supported() ) {
+			return new WP_Error( 'sito_wc_version', sprintf( /* translators: %s: minimum WooCommerce version */ __( 'Timed offer not saved: WooCommerce %s or newer is required.', 'sibit-timed-offers' ), self::MIN_WC ) );
+		}
+		$product = wc_get_product( $product_id );
 		if ( ! $product ) {
 			return new WP_Error( 'sito_product', __( 'Product not found.', 'sibit-timed-offers' ) );
 		}
@@ -539,6 +591,8 @@ class SITO_Lifecycle {
 		unset( self::$just_expired[ $product_id ] );
 		++self::$busy;
 		try {
+			// Snapshot the complete previous state so a scheduling failure can be rolled back.
+			$snapshot = self::snapshot_state( $product_id );
 			self::cancel( $product_id );
 			// Remove categories previously added by the plugin (covers cancel, category change and re-save).
 			self::remove_category( $product_id );
@@ -561,9 +615,11 @@ class SITO_Lifecycle {
 				self::delete_offer_meta( $product_id );
 				self::invalidate( $product_id, 'cancelled' );
 				return array(
-					'cleared'        => true,
-					'conflicts'      => 0,
-					'schedule_error' => '',
+					'cleared'           => true,
+					'conflicts'         => 0,
+					'schedule_error'    => '',
+					'rolled_back'       => false,
+					'previous_restored' => false,
 				);
 			}
 
@@ -601,20 +657,152 @@ class SITO_Lifecycle {
 				}
 			}
 
+			// Required scheduled actions are part of activation: without a reliable expiry
+			// job the category must never be assigned. Roll back to the previous state on failure.
 			$scheduled = self::schedule( $product_id, $new, $now );
+			if ( ! $scheduled['ok'] ) {
+				$restored = self::rollback_apply( $product_id, $snapshot, $now );
+				return array(
+					'cleared'           => false,
+					'conflicts'         => 0,
+					'schedule_error'    => implode( ' ', $scheduled['errors'] ),
+					'rolled_back'       => true,
+					'previous_restored' => $restored,
+				);
+			}
 			if ( $now >= (int) $new['start'] && $now < (int) $new['end'] && self::is_participating( $product_id, $new, true ) ) {
 				self::assign_category( $product_id, $new['category'] );
 			}
 			self::invalidate( $product_id, 'saved' );
 
 			return array(
-				'cleared'        => false,
-				'conflicts'      => $conflicts,
-				'schedule_error' => $scheduled['ok'] ? '' : implode( ' ', $scheduled['errors'] ),
+				'cleared'           => false,
+				'conflicts'         => $conflicts,
+				'schedule_error'    => '',
+				'rolled_back'       => false,
+				'previous_restored' => false,
 			);
 		} finally {
 			--self::$busy;
 		}
+	}
+
+	/**
+	 * Snapshot offer configuration, plugin ownership metadata, native sale schedules and
+	 * categories for a product (and its variations) before a modification.
+	 *
+	 * @param int $product_id Product ID.
+	 * @return array{offer:array|null,ids:int[],dates:array<int,array{0:int,1:int}>,meta:array<int,array<string,mixed>>,cats:int[]}
+	 */
+	private static function snapshot_state( $product_id ) {
+		$product_id = (int) $product_id;
+		$product    = wc_get_product( $product_id );
+		$ids        = array( $product_id );
+		if ( $product && $product->is_type( 'variable' ) ) {
+			$ids = array_merge( $ids, array_map( 'intval', $product->get_children() ) );
+		}
+		$parent_keys = array( SITO_Offer::META_START, SITO_Offer::META_END, SITO_Offer::META_CATEGORY, self::META_ASSIGNED, self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+		$child_keys  = array( self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+		$snapshot    = array(
+			'offer' => SITO_Offer::get_raw( $product_id ),
+			'ids'   => $ids,
+			'dates' => array(),
+			'meta'  => array(),
+			'cats'  => $product ? array_map( 'intval', $product->get_category_ids() ) : array(),
+		);
+		foreach ( $ids as $id ) {
+			$item                     = $id === $product_id ? $product : wc_get_product( $id );
+			$snapshot['dates'][ $id ] = $item ? self::current_schedule( $item ) : array( 0, 0 );
+			$keys                     = $id === $product_id ? $parent_keys : $child_keys;
+			foreach ( $keys as $key ) {
+				if ( metadata_exists( 'post', $id, $key ) ) {
+					$snapshot['meta'][ $id ][ $key ] = get_post_meta( $id, $key, true );
+				}
+			}
+		}
+		return $snapshot;
+	}
+
+	/**
+	 * Roll back a failed offer modification to its snapshot state.
+	 *
+	 * The previous offer's required jobs are re-registered when possible. If they
+	 * cannot be registered either, plugin-assigned categories are removed so no
+	 * product is left in a promotional category without a reliable expiry job.
+	 * Must be called inside the busy guard.
+	 *
+	 * @param int   $product_id Product ID.
+	 * @param array $snapshot   Snapshot from snapshot_state().
+	 * @param int   $now        Current timestamp.
+	 * @return bool Whether the previous offer state is fully restored/managed.
+	 */
+	private static function rollback_apply( $product_id, $snapshot, $now ) {
+		$product_id = (int) $product_id;
+		self::cancel( $product_id );
+
+		foreach ( $snapshot['ids'] as $id ) {
+			$item = wc_get_product( $id );
+			if ( ! $item ) {
+				continue;
+			}
+			$current = self::current_schedule( $item );
+			$target  = $snapshot['dates'][ $id ];
+			if ( $current[0] !== $target[0] || $current[1] !== $target[1] ) {
+				$item->set_date_on_sale_from( $target[0] ? SITO_Offer::wc_date( $target[0] ) : null );
+				$item->set_date_on_sale_to( $target[1] ? SITO_Offer::wc_date( $target[1] ) : null );
+				$item->save();
+			}
+		}
+
+		$parent_keys = array( SITO_Offer::META_START, SITO_Offer::META_END, SITO_Offer::META_CATEGORY, self::META_ASSIGNED, self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+		$child_keys  = array( self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+		foreach ( $snapshot['ids'] as $id ) {
+			$keys = $id === $product_id ? $parent_keys : $child_keys;
+			foreach ( $keys as $key ) {
+				if ( isset( $snapshot['meta'][ $id ] ) && array_key_exists( $key, $snapshot['meta'][ $id ] ) ) {
+					update_post_meta( $id, $key, $snapshot['meta'][ $id ][ $key ] );
+				} else {
+					delete_post_meta( $id, $key );
+				}
+			}
+		}
+
+		$product = wc_get_product( $product_id );
+		if ( $product ) {
+			$current_cats = array_map( 'intval', $product->get_category_ids() );
+			$target_cats  = array_map( 'intval', $snapshot['cats'] );
+			sort( $current_cats );
+			sort( $target_cats );
+			if ( $current_cats !== $target_cats ) {
+				$product->set_category_ids( $snapshot['cats'] );
+				$product->save();
+			}
+		}
+
+		$prev = $snapshot['offer'];
+		if ( ! $prev ) {
+			// No previous offer to restore: never leave a plugin-assigned category behind.
+			self::remove_category( $product_id );
+			self::invalidate( $product_id, 'rolled_back' );
+			return true;
+		}
+		if ( (int) $prev['end'] <= $now ) {
+			self::expire_offer( $product_id, 'expired_reconcile' );
+			return true;
+		}
+		if ( ! self::is_participating( $product_id, $prev, false ) ) {
+			// The stored configuration was not a valid, owned offer before this attempt.
+			self::remove_category( $product_id );
+			self::invalidate( $product_id, 'rolled_back' );
+			return true;
+		}
+		$rescheduled = self::schedule( $product_id, $prev, $now );
+		if ( ! $rescheduled['ok'] ) {
+			// Never leave a plugin-assigned category without a reliable expiry job.
+			self::remove_category( $product_id );
+		}
+		self::invalidate( $product_id, 'rolled_back' );
+		return (bool) $rescheduled['ok'];
 	}
 
 	/**
@@ -636,14 +824,20 @@ class SITO_Lifecycle {
 	 */
 	public static function handle_start( $product_id ) {
 		$product_id = (int) $product_id;
-		$offer      = SITO_Offer::get_raw( $product_id );
+		if ( ! self::wc_supported() ) {
+			return;
+		}
+		$offer = SITO_Offer::get_raw( $product_id );
 		if ( ! $offer ) {
 			self::cancel( $product_id );
 			return;
 		}
 		$now = time();
 		if ( $now < (int) $offer['start'] ) {
-			self::schedule( $product_id, $offer, $now );
+			$scheduled = self::schedule( $product_id, $offer, $now );
+			if ( ! $scheduled['ok'] ) {
+				self::remove_category( $product_id );
+			}
 			return;
 		}
 		if ( $now >= (int) $offer['end'] ) {
@@ -658,6 +852,13 @@ class SITO_Lifecycle {
 			$valid   = $product && in_array( $product->get_type(), array( 'simple', 'variable' ), true );
 			if ( ! $valid || ! term_exists( (int) $offer['category'], 'product_cat' ) || ! self::is_participating( $product_id, $offer, true ) ) {
 				// Revalidation failed: never put products without a valid discount into the promotional category.
+				self::remove_category( $product_id );
+				self::invalidate( $product_id, 'start_invalid' );
+				return;
+			}
+			// The expiry job is essential: recover it if missing and never assign the category without it.
+			$scheduled = self::schedule( $product_id, $offer, $now );
+			if ( ! $scheduled['ok'] ) {
 				self::remove_category( $product_id );
 				self::invalidate( $product_id, 'start_invalid' );
 				return;
@@ -678,14 +879,22 @@ class SITO_Lifecycle {
 	 */
 	public static function handle_expire( $product_id ) {
 		$product_id = (int) $product_id;
-		$offer      = SITO_Offer::get_raw( $product_id );
+		if ( ! self::wc_supported() ) {
+			return;
+		}
+		$offer = SITO_Offer::get_raw( $product_id );
 		if ( ! $offer ) {
 			self::cancel( $product_id );
 			return;
 		}
 		$now = time();
 		if ( $now < (int) $offer['end'] ) {
-			self::schedule( $product_id, $offer, $now );
+			$scheduled = self::schedule( $product_id, $offer, $now );
+			if ( ! $scheduled['ok'] ) {
+				// An early expiry callback must not leave the promo category without a reliable expiry job.
+				self::remove_category( $product_id );
+				self::invalidate( $product_id, 'expire_reschedule_failed' );
+			}
 			return;
 		}
 		self::expire_offer( $product_id, 'expired' );
@@ -758,15 +967,69 @@ class SITO_Lifecycle {
 	}
 
 	/**
+	 * Whether a product needs offer reconciliation: it has offer configuration,
+	 * plugin ownership metadata, or (for variable parents) owned variation metadata.
+	 *
+	 * Ordinary products return false after the cached meta read (and at most one
+	 * lightweight lookup for variation ownership), so no product objects are loaded,
+	 * no metadata is written and no caches or scheduled actions are touched.
+	 *
+	 * @param int             $product_id     Product ID.
+	 * @param WC_Product|null $product        Product object when already available.
+	 * @param bool|null       $check_children Whether to look for variation ownership meta.
+	 * @return bool
+	 */
+	public static function has_offer_state( $product_id, $product = null, $check_children = null ) {
+		$meta = get_post_meta( $product_id );
+		if ( is_array( $meta ) ) {
+			$keys = array( SITO_Offer::META_START, SITO_Offer::META_END, SITO_Offer::META_CATEGORY, self::META_ASSIGNED, self::META_SCHEDULE, self::META_APPLIED, self::META_RELEASED );
+			foreach ( $keys as $key ) {
+				if ( array_key_exists( $key, $meta ) ) {
+					return true;
+				}
+			}
+		}
+		if ( null === $check_children ) {
+			if ( $product instanceof WC_Product ) {
+				$check_children = $product->is_type( 'variable' );
+			} else {
+				$check_children = 'product' === get_post_type( $product_id );
+			}
+		}
+		if ( ! $check_children ) {
+			return false;
+		}
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$child_meta = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT pm.meta_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+				WHERE p.post_parent = %d AND p.post_type = 'product_variation'
+				AND pm.meta_key IN (%s, %s, %s) LIMIT 1",
+				$product_id,
+				self::META_SCHEDULE,
+				self::META_APPLIED,
+				self::META_RELEASED
+			)
+		);
+		return ! empty( $child_meta );
+	}
+
+	/**
 	 * Reconcile a product's offer state with its current prices, native schedules and category.
 	 * Called after external saves (admin, Bulk Edit, REST API), on activation and on upgrade.
 	 *
-	 * @param int    $product_id Product ID.
-	 * @param string $reason     Cache invalidation reason.
+	 * @param int             $product_id     Product ID.
+	 * @param string          $reason         Cache invalidation reason.
+	 * @param WC_Product|null $product        Product object when already available.
+	 * @param bool|null       $check_children Whether to look for variation ownership meta.
 	 */
-	public static function reconcile_product( $product_id, $reason = 'reconciled' ) {
+	public static function reconcile_product( $product_id, $reason = 'reconciled', $product = null, $check_children = null ) {
 		$product_id = (int) $product_id;
-		if ( $product_id <= 0 ) {
+		if ( $product_id <= 0 || ! self::wc_supported() ) {
+			return;
+		}
+		if ( ! self::has_offer_state( $product_id, $product, $check_children ) ) {
 			return;
 		}
 		$raw = SITO_Offer::get_raw( $product_id );
@@ -804,27 +1067,28 @@ class SITO_Lifecycle {
 
 			$active = $now >= (int) $raw['start'] && $now < (int) $raw['end'];
 			if ( 'simple' === $product->get_type() ) {
-				if ( $active ) {
-					if ( self::is_participating( $product_id, $raw, true ) ) {
-						self::assign_category( $product_id, $raw['category'] );
-					} else {
-						self::remove_category( $product_id );
-					}
+				// Evaluate ownership on every save so a manual future-date change drops stale
+				// ownership metadata instead of waiting until the offer start time.
+				$owned = self::is_schedule_owned( $product, $product_id );
+				// Recover missing jobs first; the category is only kept/assigned when the expiry job exists.
+				$scheduled = self::schedule( $product_id, $raw, $now );
+				if ( $active && $scheduled['ok'] && $owned && self::is_participating( $product_id, $raw, true ) ) {
+					self::assign_category( $product_id, $raw['category'] );
 				} else {
 					self::remove_category( $product_id );
 				}
-				self::schedule( $product_id, $raw, $now );
 				if ( $active ) {
 					self::invalidate( $product_id, $reason );
 				}
 				return;
 			}
 
-			$changed = self::reconcile_variable( $product, $raw, $now );
+			$changed   = self::reconcile_variable( $product, $raw, $now );
 			if ( $changed ) {
 				self::sync_variable( $product_id );
 			}
-			if ( $active ) {
+			$scheduled = self::schedule( $product_id, $raw, $now );
+			if ( $active && $scheduled['ok'] ) {
 				$participating = false;
 				foreach ( $product->get_children() as $child_id ) {
 					$variation = wc_get_product( $child_id );
@@ -845,7 +1109,6 @@ class SITO_Lifecycle {
 			} else {
 				self::remove_category( $product_id );
 			}
-			self::schedule( $product_id, $raw, $now );
 			if ( $active || $changed ) {
 				self::invalidate( $product_id, $reason );
 			}
@@ -979,6 +1242,8 @@ class SITO_Lifecycle {
 			if ( ! in_array( $product->get_type(), array( 'simple', 'variable' ), true ) ) {
 				return;
 			}
+			self::reconcile_product( $product_id, 'product_saved', $product, $product->is_type( 'variable' ) );
+			return;
 		}
 		self::reconcile_product( $product_id, 'product_saved' );
 	}
@@ -1001,7 +1266,107 @@ class SITO_Lifecycle {
 			$parent_id = (int) wp_get_post_parent_id( (int) $variation_id );
 		}
 		if ( $parent_id > 0 ) {
-			self::reconcile_product( $parent_id, 'variation_saved' );
+			self::reconcile_product( $parent_id, 'variation_saved', null, true );
+		}
+	}
+
+	/**
+	 * Whether a posted plugin save request is authentic for a product.
+	 *
+	 * @param int $product_id Product ID.
+	 * @return bool
+	 */
+	private static function admin_request_valid( $product_id ) {
+		if ( ! isset( $_POST['sito_offer_nonce'] ) ) {
+			return false;
+		}
+		$nonce = sanitize_text_field( wp_unslash( $_POST['sito_offer_nonce'] ) );
+		return wp_verify_nonce( $nonce, 'sito_save_offer' ) && current_user_can( 'edit_product', (int) $product_id );
+	}
+
+	/**
+	 * Restore the exact plugin-owned schedule before WooCommerce saves a product from
+	 * the admin form when its date-only sale inputs still represent the stored offer dates.
+	 *
+	 * WooCommerce normalises posted sale dates to 00:00:00 / 23:59:59 in the PHP default
+	 * timezone before saving. That automatic rewrite is not a manual schedule change; the
+	 * exact offer timestamps must survive unrelated edits while genuinely modified or
+	 * cleared WooCommerce date inputs are left untouched.
+	 *
+	 * @param WC_Product $product Product being saved.
+	 */
+	public static function admin_preserve_product_schedule( $product ) {
+		if ( ! self::wc_supported() || ! $product instanceof WC_Product || $product->is_type( 'variation' ) ) {
+			return;
+		}
+		$product_id = (int) $product->get_id();
+		if ( $product_id <= 0 || ! self::admin_request_valid( $product_id ) ) {
+			return;
+		}
+		$raw = SITO_Offer::get_raw( $product_id );
+		if ( ! $raw || (int) $raw['end'] <= time() ) {
+			return;
+		}
+		$stored = array(
+			'from' => (int) $raw['start'],
+			'to'   => (int) $raw['end'],
+		);
+		$posted = array(
+			'from' => isset( $_POST['_sale_price_dates_from'] ) ? wc_clean( wp_unslash( $_POST['_sale_price_dates_from'] ) ) : null,
+			'to'   => isset( $_POST['_sale_price_dates_to'] ) ? wc_clean( wp_unslash( $_POST['_sale_price_dates_to'] ) ) : null,
+		);
+		self::restore_schedule_from_posted_dates( $product, $stored, $posted );
+	}
+
+	/**
+	 * Restore the exact plugin-owned variation schedule before WooCommerce saves a
+	 * variation from the variations AJAX endpoint when its date-only inputs still
+	 * represent the stored variation schedule dates.
+	 *
+	 * @param WC_Product $variation Variation being saved.
+	 * @param int|string $i         Posted variation loop index.
+	 */
+	public static function admin_preserve_variation_schedule( $variation, $i ) {
+		if ( ! self::wc_supported() || ! $variation instanceof WC_Product || ! $variation->is_type( 'variation' ) ) {
+			return;
+		}
+		$variation_id = (int) $variation->get_id();
+		$index        = is_numeric( $i ) ? (int) $i : -1;
+		if ( $variation_id <= 0 || $index < 0 || ! isset( $_POST['variable_post_id'][ $index ] ) || (int) $_POST['variable_post_id'][ $index ] !== $variation_id ) {
+			return;
+		}
+		$stored = self::stored_schedule( $variation_id );
+		if ( ! $stored || $stored[1] <= time() ) {
+			return;
+		}
+		$posted = array(
+			'from' => isset( $_POST['variable_sale_price_dates_from'][ $index ] ) ? wc_clean( wp_unslash( $_POST['variable_sale_price_dates_from'][ $index ] ) ) : null,
+			'to'   => isset( $_POST['variable_sale_price_dates_to'][ $index ] ) ? wc_clean( wp_unslash( $_POST['variable_sale_price_dates_to'][ $index ] ) ) : null,
+		);
+		self::restore_schedule_from_posted_dates(
+			$variation,
+			array(
+				'from' => $stored[0],
+				'to'   => $stored[1],
+			),
+			$posted
+		);
+	}
+
+	/**
+	 * Apply exact stored timestamps to a product object for each posted date-only
+	 * WooCommerce input that still matches the stored date in the site timezone.
+	 *
+	 * @param WC_Product $product Product or variation object.
+	 * @param array      $stored  Stored timestamps: from/to.
+	 * @param array      $posted  Raw posted date-only inputs: from/to (null when absent).
+	 */
+	private static function restore_schedule_from_posted_dates( $product, $stored, $posted ) {
+		if ( is_string( $posted['from'] ) && '' !== $posted['from'] && $posted['from'] === wp_date( 'Y-m-d', (int) $stored['from'] ) ) {
+			$product->set_date_on_sale_from( SITO_Offer::wc_date( (int) $stored['from'] ) );
+		}
+		if ( is_string( $posted['to'] ) && '' !== $posted['to'] && $posted['to'] === wp_date( 'Y-m-d', (int) $stored['to'] ) ) {
+			$product->set_date_on_sale_to( SITO_Offer::wc_date( (int) $stored['to'] ) );
 		}
 	}
 
